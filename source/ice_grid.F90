@@ -1592,6 +1592,7 @@
 
       subroutine makemask
 
+      use ice_blocks, only: nblocks_x, nblocks_y
       use ice_constants, only: c0, puny, p5, &
           field_loc_center, field_loc_NEcorner, field_type_scalar
 
@@ -1606,6 +1607,30 @@
       call ice_HaloUpdate (hm,               halo_info, &
                            field_loc_center, field_type_scalar)
       call ice_timer_stop(timer_bound)
+
+      !-----------------------------------------------------------------
+      ! Cells outside open domain boundaries are land. The halo update
+      ! sets only the outermost column/row of each block to zero; in a
+      ! padded block (domain size not a multiple of the block size) the
+      ! ghost cells lie inside the block and would otherwise keep the
+      ! ocean values that scatter_global mirrored into them.
+      !-----------------------------------------------------------------
+
+      do iblk = 1, nblocks
+         this_block = get_block(blocks_ice(iblk),iblk)
+         ilo = this_block%ilo
+         ihi = this_block%ihi
+         jlo = this_block%jlo
+         jhi = this_block%jhi
+         if (trim(ew_boundary_type) == 'open') then
+            if (this_block%iblock == 1)         hm(1:ilo-1,       :,iblk) = c0
+            if (this_block%iblock == nblocks_x) hm(ihi+1:nx_block,:,iblk) = c0
+         endif
+         if (trim(ns_boundary_type) == 'open') then
+            if (this_block%jblock == 1)         hm(:,1:jlo-1,       iblk) = c0
+            if (this_block%jblock == nblocks_y) hm(:,jhi+1:ny_block,iblk) = c0
+         endif
+      enddo
 
       !-----------------------------------------------------------------
       ! construct T-cell and U-cell masks
