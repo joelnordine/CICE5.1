@@ -42,6 +42,13 @@
          bdy_outflow , & ! ice can leave through the boundary
          bdy_forced      ! ice velocity prescribed from external data
 
+      ! corners where the external ice velocity may be prescribed on forced
+      ! boundaries (1 or 0): the corner and its two neighbours along the
+      ! boundary are ocean, so that no adjacent edge-row cell touches land
+      real (kind=dbl_kind), dimension (:,:,:), allocatable :: &
+         fmask_x , & ! neighbours along x (south and north boundaries)
+         fmask_y     ! neighbours along y (west and east boundaries)
+
       !-----------------------------------------------------------------
       ! state of the ice for each category
       !-----------------------------------------------------------------
@@ -1302,7 +1309,8 @@
 !  ghost cell (east and north edges), so the dynamics leave them at zero
 !  and no ice can cross the boundary.
 !  - forced boundaries: where the external data have ice (aice_ext > puny)
-!    in an adjacent edge cell, the velocity at the inner corners of the
+!    in an adjacent edge cell, and no adjacent edge cell touches land (see
+!    init_bdy_fmask), the velocity at the inner corners of the
 !    edge row (first row of physical cells) is set to the external ice
 !    velocity uvel_ext/vvel_ext if that is directed into the domain. If it
 !    is directed out of the domain, the normal velocity is the more outward
@@ -1320,9 +1328,8 @@
  subroutine ice_bdy_velocity
 
       use ice_blocks, only: block, get_block, nblocks_x, nblocks_y
-      use ice_constants, only: c0, puny
+      use ice_constants, only: c0, p5, puny
       use ice_domain, only: nblocks, blocks_ice
-      use ice_grid, only: umask
       use ice_state, only: aice_ext, uvel_ext, vvel_ext
 
    integer (int_kind) :: &
@@ -1337,6 +1344,8 @@
      this_block  ! block info for current block
 
    if (.not. any(bdy_outflow)) return
+
+   if (any(bdy_forced) .and. .not. allocated(fmask_x)) call init_bdy_fmask
 
    call ice_timer_start(timer_bound)
 
@@ -1354,7 +1363,7 @@
       if (this_block%iblock == 1 .and. bdy_outflow(1)) then         ! west edge
          do j = 1, ny_block
             jp = min(j+1, ny_block)
-            lforce = bdy_forced(1) .and. umask(ilo,j,iblk) .and. &
+            lforce = bdy_forced(1) .and. fmask_y(ilo,j,iblk) > p5 .and. &
                      max(aice_ext(ilo,j,iblk), aice_ext(ilo,jp,iblk)) > puny
             if (lforce) then
                if (uvel_ext(ilo,j,iblk) > c0) then   ! inflow
@@ -1372,7 +1381,7 @@
       if (this_block%iblock == nblocks_x .and. bdy_outflow(2)) then ! east edge
          do j = 1, ny_block
             jp = min(j+1, ny_block)
-            lforce = bdy_forced(2) .and. umask(ihi-1,j,iblk) .and. &
+            lforce = bdy_forced(2) .and. fmask_y(ihi-1,j,iblk) > p5 .and. &
                      max(aice_ext(ihi,j,iblk), aice_ext(ihi,jp,iblk)) > puny
             if (lforce) then
                if (uvel_ext(ihi-1,j,iblk) < c0) then   ! inflow
@@ -1390,7 +1399,7 @@
       if (this_block%jblock == 1 .and. bdy_outflow(3)) then         ! south edge
          do i = 1, nx_block
             ip = min(i+1, nx_block)
-            lforce = bdy_forced(3) .and. umask(i,jlo,iblk) .and. &
+            lforce = bdy_forced(3) .and. fmask_x(i,jlo,iblk) > p5 .and. &
                      max(aice_ext(i,jlo,iblk), aice_ext(ip,jlo,iblk)) > puny
             if (lforce) then
                if (vvel_ext(i,jlo,iblk) > c0) then   ! inflow
@@ -1408,7 +1417,7 @@
       if (this_block%jblock == nblocks_y .and. bdy_outflow(4)) then ! north edge
          do i = 1, nx_block
             ip = min(i+1, nx_block)
-            lforce = bdy_forced(4) .and. umask(i,jhi-1,iblk) .and. &
+            lforce = bdy_forced(4) .and. fmask_x(i,jhi-1,iblk) > p5 .and. &
                      max(aice_ext(i,jhi,iblk), aice_ext(ip,jhi,iblk)) > puny
             if (lforce) then
                if (vvel_ext(i,jhi-1,iblk) < c0) then   ! inflow
@@ -1429,6 +1438,58 @@
    call ice_timer_stop(timer_bound)
 
  end subroutine ice_bdy_velocity
+
+!=======================================================================
+
+!  Set the corner masks fmask_x and fmask_y for forced boundaries.
+!  The external ice velocity is prescribed only at corners where the
+!  corner and its two neighbours along the boundary are ocean (umask).
+!  Next to a coastline the model velocity goes to zero at the land
+!  corners; prescribing the external velocity at a corner beside them
+!  makes the velocity field inconsistent there, and the transport can
+!  then move open water out of fully ice-covered edge cells (negative
+!  area). Such corners keep the model velocity, as on open boundaries.
+
+ subroutine init_bdy_fmask
+
+      use ice_blocks, only: block, get_block
+      use ice_boundary, only: ice_HaloUpdate
+      use ice_constants, only: c0, c1, field_loc_NEcorner, field_type_scalar
+      use ice_domain, only: nblocks, blocks_ice, halo_info
+      use ice_grid, only: umask
+
+   integer (int_kind) :: &
+     i,j,iblk,           &! dummy loop indices
+     ilo,ihi,jlo,jhi      ! beginning and end of physical domain
+
+   type (block) :: &
+     this_block  ! block info for current block
+
+   allocate (fmask_x(nx_block,ny_block,max_blocks), &
+             fmask_y(nx_block,ny_block,max_blocks))
+   fmask_x(:,:,:) = c0
+   fmask_y(:,:,:) = c0
+
+   do iblk = 1, nblocks
+      this_block = get_block(blocks_ice(iblk),iblk)
+      ilo = this_block%ilo
+      ihi = this_block%ihi
+      jlo = this_block%jlo
+      jhi = this_block%jhi
+      do j = jlo, jhi
+      do i = ilo, ihi
+         if (umask(i-1,j,iblk) .and. umask(i,j,iblk) .and. umask(i+1,j,iblk)) &
+            fmask_x(i,j,iblk) = c1
+         if (umask(i,j-1,iblk) .and. umask(i,j,iblk) .and. umask(i,j+1,iblk)) &
+            fmask_y(i,j,iblk) = c1
+      enddo
+      enddo
+   enddo
+
+   call ice_HaloUpdate (fmask_x, halo_info, field_loc_NEcorner, field_type_scalar)
+   call ice_HaloUpdate (fmask_y, halo_info, field_loc_NEcorner, field_type_scalar)
+
+ end subroutine init_bdy_fmask
 
 !=======================================================================
 
